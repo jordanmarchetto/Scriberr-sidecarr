@@ -92,7 +92,10 @@ try {
       recreateNotionPage: async (jobId) => {
         runtime.actions.recreateNotionPage(jobId);
         await runCycle();
-      }
+      },
+      proposeSilenceRange: (jobId) => runtime.trim.proposeSilenceRange(jobId),
+      createTrimmedRecording: (jobId, range) => runtime.trim.createTrimmedRecording(jobId, range),
+      streamJobAudio: (jobId) => runtime.trim.streamJobAudio(jobId)
     }
   );
   const receiver = new WebhookReceiver(

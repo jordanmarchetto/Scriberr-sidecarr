@@ -423,6 +423,18 @@ function JobDetails({ token, jobId, back, openJob }: { token: string; jobId: str
   const [actionError, setActionError] = useState("");
   const [actionRunning, setActionRunning] = useState("");
   const [confirmRetranscription, setConfirmRetranscription] = useState(() => new URLSearchParams(window.location.search).get("retranscribe") === "true");
+  const [audioUrl, setAudioUrl] = useState("");
+  const [audioStatus, setAudioStatus] = useState<"loading" | "ready" | "missing">("loading");
+  const [audioMessage, setAudioMessage] = useState("");
+  const [audioDuration, setAudioDuration] = useState<number | null>(null);
+  const [playhead, setPlayhead] = useState(0);
+  const [startText, setStartText] = useState("0");
+  const [endText, setEndText] = useState("");
+  const [silenceBusy, setSilenceBusy] = useState(false);
+  const [silenceNote, setSilenceNote] = useState("");
+  const [trimBusy, setTrimBusy] = useState(false);
+  const [trimCreated, setTrimCreated] = useState<{ jobId: string; title: string } | null>(null);
+  const [trimError, setTrimError] = useState("");
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setRefreshing(true);
@@ -481,6 +493,87 @@ function JobDetails({ token, jobId, back, openJob }: { token: string; jobId: str
     }
   };
 
+  // The audio endpoint needs the Bearer header, so the player cannot point at it
+  // directly: download through fetch and hand the blob to the <audio> element.
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl = "";
+    setAudioStatus("loading");
+    const fetchAudio = async () => {
+      try {
+        const response = await fetch(`${basePath}/api/jobs/${encodeURIComponent(jobId)}/audio`, { headers: { Authorization: `Bearer ${token}` } });
+        if (!response.ok) {
+          const body = await response.json().catch(() => null) as { error?: string } | null;
+          if (!cancelled) {
+            setAudioStatus("missing");
+            setAudioMessage(body?.error ?? "The recording is not available in Scriberr.");
+          }
+          return;
+        }
+        const blob = await response.blob();
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setAudioUrl(objectUrl);
+        setAudioStatus("ready");
+      } catch {
+        if (!cancelled) {
+          setAudioStatus("missing");
+          setAudioMessage("The recording is not available in Scriberr.");
+        }
+      }
+    };
+    void fetchAudio();
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [token, jobId]);
+
+  const parsedStart = Number(startText);
+  const parsedEnd = Number(endText);
+  const rangeValid = Number.isFinite(parsedStart) && Number.isFinite(parsedEnd) && parsedStart >= 0 && parsedEnd - parsedStart >= 1;
+
+  const proposeSilence = async () => {
+    setSilenceBusy(true);
+    setSilenceNote("");
+    setTrimError("");
+    try {
+      const response = await fetch(`${basePath}/api/jobs/${encodeURIComponent(jobId)}/actions/silence`, { headers: { Authorization: `Bearer ${token}` } });
+      const body = await response.json() as { range?: { startSeconds: number; endSeconds: number } | null; error?: string };
+      if (!response.ok) throw new Error(body.error ?? "Silence detection failed");
+      if (body.range) {
+        setStartText(String(body.range.startSeconds));
+        setEndText(String(body.range.endSeconds));
+        setSilenceNote("Range set to the detected speech; leading and trailing silence are cut.");
+      } else {
+        setSilenceNote("No leading or trailing silence was found, so the range is unchanged.");
+      }
+    } catch (error) {
+      setSilenceNote(error instanceof Error ? error.message : "Silence detection failed");
+    } finally {
+      setSilenceBusy(false);
+    }
+  };
+
+  const createTrim = async () => {
+    setTrimBusy(true);
+    setTrimError("");
+    try {
+      const response = await fetch(`${basePath}/api/jobs/${encodeURIComponent(jobId)}/actions/trim`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Sidecarr-Request": "1" },
+        body: JSON.stringify({ startSeconds: parsedStart, endSeconds: parsedEnd })
+      });
+      const body = await response.json() as { jobId?: string; title?: string; error?: string };
+      if (!response.ok) throw new Error(body.error ?? `Trim failed with HTTP ${response.status}`);
+      setTrimCreated({ jobId: body.jobId ?? "", title: body.title ?? `Scriberr job ${body.jobId}` });
+    } catch (error) {
+      setTrimError(error instanceof Error ? error.message : "Unable to create the trimmed copy");
+    } finally {
+      setTrimBusy(false);
+    }
+  };
+
   if (!payload && !error) return <CenteredState title="Loading job" message="Reading Sidecarr's operational history…" />;
   if (!payload) return <section><button className="back-button" onClick={back}>← Jobs</button><article className="empty-state"><h2>Job unavailable</h2><p>{error}</p><button className="primary-button" onClick={() => void load()}>Try again</button></article></section>;
   const { job } = payload;
@@ -522,6 +615,44 @@ function JobDetails({ token, jobId, back, openJob }: { token: string; jobId: str
         <DetailValue label="Sidecarr state" value={job.state.replaceAll("_", " ")} />
         <DetailValue label="Outcome" value={job.outcome?.replaceAll("_", " ") ?? "—"} />
       </div>
+
+      <section className="trim-section">
+        <div className="section-heading"><div><h2>Trim recording</h2><p>Cut a section and publish it as a new job. The original recording is not changed.</p></div></div>
+        {audioStatus === "ready" ? (
+          <audio
+            controls
+            src={audioUrl}
+            preload="metadata"
+            onLoadedMetadata={(event) => {
+              const duration = event.currentTarget.duration;
+              if (Number.isFinite(duration) && duration > 0) {
+                setAudioDuration(duration);
+                setStartText("0");
+                setEndText(String(Math.floor(duration * 100) / 100));
+              }
+            }}
+            onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime)}
+          />
+        ) : (
+          <p className="trim-note">{audioStatus === "loading" ? "Loading the recording from Scriberr…" : audioMessage}</p>
+        )}
+        <div className="trim-controls">
+          <label>Start (seconds)<input type="number" min={0} step={0.5} value={startText} onChange={(event) => setStartText(event.target.value)} /></label>
+          <label>End (seconds)<input type="number" min={0} step={0.5} value={endText} onChange={(event) => setEndText(event.target.value)} /></label>
+          <button className="secondary-button" disabled={audioStatus !== "ready"} onClick={() => setStartText(String(Math.floor(playhead * 10) / 10))}>Start at playhead</button>
+          <button className="secondary-button" disabled={audioStatus !== "ready"} onClick={() => setEndText(String(Math.floor(playhead * 10) / 10))}>End at playhead</button>
+        </div>
+        <div className="trim-actions">
+          <button className="secondary-button" disabled={silenceBusy || trimBusy || audioStatus !== "ready"} onClick={() => void proposeSilence()}>{silenceBusy ? "Detecting silence…" : "Trim silence"}</button>
+          <button className="primary-button" disabled={trimBusy || !rangeValid} onClick={() => void createTrim()}>{trimBusy ? "Creating trimmed copy…" : "Create trimmed copy"}</button>
+        </div>
+        {silenceNote && <p className="trim-note">{silenceNote}</p>}
+        {trimError && <div className="error-banner" role="alert"><strong>Trim failed</strong><span>{trimError}</span></div>}
+        {trimCreated && <aside className="action-banner">
+          <div><strong>Trimmed copy created</strong><p>{trimCreated.title} is being transcribed with this recording's settings. It will get its own Notion page and notification.</p></div>
+          <button className="secondary-button" onClick={() => openJob(trimCreated.jobId)}>Open the new job</button>
+        </aside>}
+      </section>
 
       <OperationsSection title="State history" empty="No state history is available.">
         {payload.history.map((entry, index) => <div className="timeline-row" key={`${entry.attempt}-${entry.state}-${entry.occurredAt}-${index}`}><span className={`timeline-dot ${statusTone(entry.state)}`} /><div><strong>{entry.state.replaceAll("_", " ")}</strong><small>Attempt {entry.attempt}{entry.scriberrStatus ? ` · Scriberr: ${entry.scriberrStatus}` : ""}</small>{entry.error && <p>{entry.error}</p>}</div><time>{formatTime(entry.occurredAt)}</time></div>)}

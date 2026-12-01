@@ -153,6 +153,14 @@ h1 { margin: 0; font-size: clamp(32px, 4vw, 46px); letter-spacing: -.04em; }
 .detail-grid article { min-width: 0; padding: 17px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
 .detail-grid span, .destination-card header span:first-child { display: block; margin-bottom: 7px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
 .detail-grid strong { font-size: 13px; overflow-wrap: anywhere; text-transform: capitalize; }
+.trim-section { margin-top: 38px; }
+.trim-section audio { width: 100%; margin: 0 0 14px; border-radius: 10px; }
+.trim-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.trim-controls label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.trim-controls input { width: 6.5em; height: 40px; padding: 0 10px; border: 1px solid var(--border); border-radius: 10px; outline: none; background: var(--bg); color: var(--text); }
+.trim-controls input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
+.trim-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.trim-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .operations-section { margin-top: 38px; }
 .operations-section .section-heading { margin-bottom: 15px; }
 .timeline { border-left: 2px solid var(--border); display: grid; gap: 0; }

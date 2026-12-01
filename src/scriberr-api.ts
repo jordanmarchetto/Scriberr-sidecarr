@@ -90,6 +90,28 @@ export class ScriberrApi {
     return { sizeBytes: Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null };
   }
 
+  async uploadAudio(input: { filename: string; title: string; bytes: Buffer }): Promise<ScriberrJob> {
+    const form = new FormData();
+    // Copy into a plain ArrayBuffer-backed view; Node's Buffer typing is not accepted as a BlobPart.
+    const view = new Uint8Array(input.bytes.byteLength);
+    view.set(input.bytes);
+    form.append("audio", new Blob([view as unknown as BlobPart], { type: "audio/mpeg" }), input.filename);
+    form.append("title", input.title);
+    const timeoutMs = Math.max(this.config.apiTimeoutMs, 60_000);
+    let response: Response;
+    try {
+      response = await this.fetch("/api/v1/transcription/upload", { method: "POST", body: form }, timeoutMs);
+    } catch (error) {
+      this.metrics.incrementApiFailure();
+      throw error;
+    }
+    if (!response.ok) {
+      this.metrics.incrementApiFailure();
+      await this.throwResponse(response);
+    }
+    return await response.json() as ScriberrJob;
+  }
+
   async isAvailable(): Promise<boolean> {
     try {
       const response = await fetch(`${this.config.scriberrUrl}/health`, {

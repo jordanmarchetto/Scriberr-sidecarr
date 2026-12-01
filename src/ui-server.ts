@@ -7,6 +7,7 @@ import { ConfigurationConflictError, ConfigurationManager } from "./configuratio
 import { BrowserAuthError, ScriberrBrowserAuth, type BrowserAuthentication } from "./browser-auth.js";
 import { StateStore } from "./db.js";
 import { sanitizeError } from "./errors.js";
+import { AudioTrimError, type TrimRange } from "./audio-trim-service.js";
 import { JobActionError } from "./job-action-service.js";
 import type { ScriberrReadinessStatus } from "./scriberr-readiness.js";
 import type { JobActionRow, JobRow, SidecarState } from "./types.js";
@@ -41,6 +42,9 @@ type UiActions = {
   cancelRetranscription(jobId: string): JobActionRow;
   dismissNotionWarning(jobId: string): void;
   recreateNotionPage(jobId: string): Promise<void>;
+  proposeSilenceRange(jobId: string): Promise<TrimRange | null>;
+  createTrimmedRecording(jobId: string, range: TrimRange): Promise<{ jobId: string; title: string; status: string }>;
+  streamJobAudio(jobId: string): Promise<Response>;
 };
 
 const activeJobStates = new Set<SidecarState>([
@@ -102,6 +106,21 @@ export class UiServer {
     const notionPageMatch = url.pathname.match(new RegExp(`^${this.basePath}/api/jobs/([^/]+)/actions/notion-page$`));
     if (notionPageMatch) {
       await this.notionPageAction(request, response, notionPageMatch[1]);
+      return true;
+    }
+    const jobAudioMatch = url.pathname.match(new RegExp(`^${this.basePath}/api/jobs/([^/]+)/audio$`));
+    if (jobAudioMatch) {
+      await this.jobAudio(request, response, jobAudioMatch[1]);
+      return true;
+    }
+    const silenceMatch = url.pathname.match(new RegExp(`^${this.basePath}/api/jobs/([^/]+)/actions/silence$`));
+    if (silenceMatch) {
+      await this.silenceAction(request, response, silenceMatch[1]);
+      return true;
+    }
+    const trimMatch = url.pathname.match(new RegExp(`^${this.basePath}/api/jobs/([^/]+)/actions/trim$`));
+    if (trimMatch) {
+      await this.trimAction(request, response, trimMatch[1]);
       return true;
     }
     const jobMatch = url.pathname.match(new RegExp(`^${this.basePath}/api/jobs/([^/]+)$`));
@@ -517,8 +536,83 @@ export class UiServer {
   }
 
   private actionError(response: ServerResponse, error: unknown): void {
-    const status = error instanceof JobActionError ? error.status : 502;
-    this.respondJson(response, status, { error: error instanceof JobActionError ? error.message : "Unable to complete the job action" });
+    const known = error instanceof JobActionError || error instanceof AudioTrimError;
+    const status = known ? error.status : 502;
+    this.respondJson(response, status, { error: known ? error.message : "Unable to complete the job action" });
+  }
+
+  private async jobAudio(request: IncomingMessage, response: ServerResponse, encodedJobId: string): Promise<void> {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      response.setHeader("Allow", "GET, HEAD");
+      return this.respondJson(response, 405, { error: "method not allowed" });
+    }
+    if (!this.actions) return this.respondJson(response, 503, { error: "Job audio is unavailable" });
+    const authentication = await this.authenticated(request, response);
+    if (!authentication) return;
+    const jobId = this.decodedJobId(encodedJobId, response);
+    if (!jobId) return;
+    try {
+      const upstream = await this.actions.streamJobAudio(jobId);
+      const headers: Record<string, string> = { "Cache-Control": "no-store" };
+      const contentType = upstream.headers.get("content-type");
+      const contentLength = upstream.headers.get("content-length");
+      if (contentType) headers["Content-Type"] = contentType;
+      if (contentLength) headers["Content-Length"] = contentLength;
+      response.writeHead(200, headers);
+      const body = upstream.body;
+      if (!body) {
+        response.end();
+        return;
+      }
+      const reader = body.getReader();
+      request.once("close", () => { void body.cancel().catch(() => undefined); });
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!response.write(value)) await new Promise((resolve) => response.once("drain", resolve));
+      }
+      response.end();
+    } catch (error) {
+      if (!response.headersSent) this.actionError(response, error);
+      else response.destroy(error instanceof Error ? error : undefined);
+    }
+  }
+
+  private async silenceAction(request: IncomingMessage, response: ServerResponse, encodedJobId: string): Promise<void> {
+    if (!this.getRequest(request, response)) return;
+    if (!this.actions) return this.respondJson(response, 503, { error: "Job actions are unavailable" });
+    const authentication = await this.authenticated(request, response);
+    if (!authentication) return;
+    const jobId = this.decodedJobId(encodedJobId, response);
+    if (!jobId) return;
+    if (!this.db.getJob(jobId)) return this.respondJson(response, 404, { error: "job not found" });
+    try {
+      const range = await this.actions.proposeSilenceRange(jobId);
+      this.respondJson(response, 200, { range });
+    } catch (error) {
+      this.actionError(response, error);
+    }
+  }
+
+  private async trimAction(request: IncomingMessage, response: ServerResponse, encodedJobId: string): Promise<void> {
+    if (request.method !== "POST") return this.methodNotAllowed(response, "POST");
+    if (!this.actions) return this.respondJson(response, 503, { error: "Job actions are unavailable" });
+    if (!await this.authorizeMutation(request, response)) return;
+    const jobId = this.decodedJobId(encodedJobId, response);
+    if (!jobId) return;
+    if (!this.db.getJob(jobId)) return this.respondJson(response, 404, { error: "job not found" });
+    try {
+      const body = await this.readJson(request);
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new AudioTrimError(422, "The trim request is invalid");
+      const candidate = body as Record<string, unknown>;
+      if (typeof candidate.startSeconds !== "number" || typeof candidate.endSeconds !== "number") {
+        throw new AudioTrimError(422, "The trim request needs numeric startSeconds and endSeconds values");
+      }
+      const created = await this.actions.createTrimmedRecording(jobId, { startSeconds: candidate.startSeconds, endSeconds: candidate.endSeconds });
+      this.respondJson(response, 202, created);
+    } catch (error) {
+      this.actionError(response, error);
+    }
   }
 
   private methodNotAllowed(response: ServerResponse, method: string): void {

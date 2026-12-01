@@ -14,6 +14,7 @@
 - Recovery actions for dismissed Notion warnings and missing managed pages.
 - Sidecarr-owned dated titles generated through Scriberr's configured model, while preserving the original Scriberr filename.
 - Stable deep links from Notion to Sidecarr job details.
+- Trimming long recordings from the job page: a silence-detection or manual range is cut with ffmpeg and uploaded to Scriberr as a **new job** (a Trimmed Recording); the original is untouched. See [ADR 0001](adr/0001-trimmed-recordings-are-new-jobs.md).
 
 ## Next: resolve likely duplicates
 
@@ -30,6 +31,10 @@ Incident that motivated this: one source file, `Standard recording 31.mp3`, prod
 Before implementation, decide whether the first version permanently deletes superseded Scriberr jobs or marks them superseded and archives their Notion pages. Sidecarr must never delete candidates automatically.
 
 ## Later product work
+
+### Split and merge recordings
+
+Trimming stores a single [start, end] range per action. Splitting a recording into several new jobs and merging several recordings into one are natural extensions of the same primitive (a segment list, or several source jobs). Define ordering, titles, and page identity before implementation.
 
 ### Combine related recordings into one appointment
 
