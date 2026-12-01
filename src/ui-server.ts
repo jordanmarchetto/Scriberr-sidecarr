@@ -800,7 +800,9 @@ export class UiServer {
       response.writeHead(200, {
         "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
         "Content-Length": body.byteLength,
-        "Content-Security-Policy": "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'self'; frame-ancestors 'none'",
+        // media-src needs an explicit blob: source: the audio player receives its file
+        // as a blob URL, and 'self' alone does not cover blob: for media in Chromium.
+        "Content-Security-Policy": "default-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; base-uri 'self'; frame-ancestors 'none'",
         "Content-Type": contentTypes[path.extname(filePath)] ?? "application/octet-stream",
         "Referrer-Policy": "same-origin",
         "X-Content-Type-Options": "nosniff",
