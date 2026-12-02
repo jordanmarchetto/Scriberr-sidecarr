@@ -210,7 +210,10 @@ test("generates a title through a temporary Scriberr chat session and deletes it
       request.on("end", () => resolve(value));
     });
     requests.push({ method: request.method ?? "GET", url: request.url ?? "", body });
-    if (request.url === "/api/v1/summaries/settings") {
+    if (request.url === "/api/v1/summaries/") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify([{ id: "t-0", name: "Default", model: "" }]));
+    } else if (request.url === "/api/v1/summaries/settings") {
       response.writeHead(200, { "Content-Type": "application/json" });
       response.end(JSON.stringify({ default_model: "title-model" }));
     } else if (request.url === "/api/v1/chat/sessions" && request.method === "POST") {
@@ -237,14 +240,64 @@ test("generates a title through a temporary Scriberr chat session and deletes it
 
     assert.equal(await api.generateTitleSubject("job-1"), "ENT Appointment");
     assert.deepEqual(requests.map(({ method, url: requestUrl }) => `${method} ${requestUrl}`), [
+      "GET /api/v1/summaries/",
       "GET /api/v1/summaries/settings",
       "POST /api/v1/chat/sessions",
       "POST /api/v1/chat/sessions/temporary-session/messages",
       "DELETE /api/v1/chat/sessions/temporary-session"
     ]);
-    assert.deepEqual(JSON.parse(requests[1]!.body), {
+    assert.deepEqual(JSON.parse(requests[2]!.body), {
       transcription_id: "job-1",
       model: "title-model",
+      title: "Sidecarr temporary title generation"
+    });
+  } finally {
+    await close(server);
+  }
+});
+
+test("title generation prefers the summary template's model over SIDECARR_SUMMARY_MODEL", async () => {
+  const requests: Array<{ method: string; url: string; body: string }> = [];
+  const server = createServer(async (request, response) => {
+    const body = await new Promise<string>((resolve) => {
+      let value = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk) => { value += chunk; });
+      request.on("end", () => resolve(value));
+    });
+    requests.push({ method: request.method ?? "GET", url: request.url ?? "", body });
+    if (request.url === "/api/v1/summaries/") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify([{ id: "t-1", name: "Default", model: "big-model" }]));
+    } else if (request.url === "/api/v1/chat/sessions" && request.method === "POST") {
+      response.writeHead(201, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ id: "temporary-session" }));
+    } else if (request.url?.endsWith("/messages")) {
+      response.writeHead(200, { "Content-Type": "text/plain" });
+      response.end("ENT Appointment");
+    } else if (request.url === "/api/v1/chat/sessions/temporary-session" && request.method === "DELETE") {
+      response.writeHead(204);
+      response.end();
+    } else {
+      response.writeHead(404);
+      response.end();
+    }
+  });
+
+  try {
+    const url = await listen(server);
+    const api = new ScriberrApi(loadConfig({
+      SIDECARR_SCRIBERR_URL: url,
+      SIDECARR_SCRIBERR_API_KEY: "api-key",
+      SIDECARR_SUMMARY_MODEL: "small-model",
+      SIDECARR_SUMMARY_TEMPLATE: "Default"
+    }));
+
+    assert.equal(await api.generateTitleSubject("job-1"), "ENT Appointment");
+    const session = requests.find((request) => request.url === "/api/v1/chat/sessions");
+    assert.deepEqual(JSON.parse(session!.body), {
+      transcription_id: "job-1",
+      model: "big-model",
       title: "Sidecarr temporary title generation"
     });
   } finally {

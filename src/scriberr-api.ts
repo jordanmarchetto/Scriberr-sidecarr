@@ -186,8 +186,11 @@ export class ScriberrApi {
   }
 
   async generateTitleSubject(jobId: string): Promise<string> {
-    const configuredModel = this.config.summaryModel?.trim();
-    const model = configuredModel || await this.getSummaryModel();
+    // Titles are generated from the full transcript, so a small summary model may lack
+    // the context window: prefer the configured template's model (or Scriberr's default)
+    // and never SIDECARR_SUMMARY_MODEL.
+    const template = await this.getSummaryTemplate();
+    const model = template?.model?.trim() || await this.getSummaryModel();
     if (!model) throw new Error("Scriberr has no configured model for title generation");
 
     const timeoutMs = Math.min(this.config.summaryTimeoutMs, 5 * 60 * 1000);

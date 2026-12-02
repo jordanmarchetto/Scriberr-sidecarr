@@ -12,7 +12,7 @@
 - Likely-duplicate warnings for the same filename (case-insensitive, ignoring outer whitespace) discovered within one hour.
 - Re-transcription from Sidecarr or a managed Notion page, including queued cancellation during summary work and preservation of prior Notion content.
 - Recovery actions for dismissed Notion warnings and missing managed pages.
-- Sidecarr-owned dated titles generated through Scriberr's configured model, while preserving the original Scriberr filename.
+- Sidecarr-owned dated titles generated through the summary template's model (falling back to Scriberr's default; the summary model is never used because titles see the full transcript and a small model may lack the context window), while preserving the original Scriberr filename.
 - Stable deep links from Notion to Sidecarr job details.
 - Trimming long recordings from the job page: a silence-detection or manual range is cut with ffmpeg and uploaded to Scriberr as a **new job** (a Trimmed Recording); the original is untouched. See [ADR 0001](adr/0001-trimmed-recordings-are-new-jobs.md).
 
