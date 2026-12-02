@@ -9,6 +9,7 @@ import { StateStore } from "./db.js";
 import { sanitizeError } from "./errors.js";
 import { AudioTrimError, type TrimRange } from "./audio-trim-service.js";
 import { JobActionError } from "./job-action-service.js";
+import { DuplicateService } from "./duplicate-service.js";
 import type { ScriberrReadinessStatus } from "./scriberr-readiness.js";
 import type { JobActionRow, JobRow, SidecarState } from "./types.js";
 
@@ -374,16 +375,25 @@ export class UiServer {
     const notionStatus = unresolvedNotionOperations.length > 0
       ? "needs attention"
       : notion?.last_status ? "synchronized" : "pending";
-    const likelyDuplicates = this.db.likelyDuplicateJobs(jobId);
+    const duplicates = new DuplicateService(this.db).duplicateGroup(jobId);
     this.respondJson(response, 200, {
-      job: this.safeJob(job, likelyDuplicates.length),
+      job: this.safeJob(job, duplicates.jobs.length - 1),
       warnings: this.jobWarnings(job, notion?.audio_state, unresolvedNotionOperations.length),
-      likelyDuplicates: likelyDuplicates.map((candidate) => ({
-        id: candidate.job_id,
-        title: candidate.title ?? `Scriberr job ${candidate.job_id}`,
-        status: this.displayStatus(candidate),
-        firstSeenAt: candidate.first_seen_at
-      })),
+      duplicates: {
+        recommendedJobId: duplicates.recommendedJobId,
+        jobs: duplicates.jobs.map((candidate) => {
+          const row = this.db.getJob(candidate.jobId)!;
+          return {
+            id: candidate.jobId,
+            title: candidate.title ?? `Scriberr job ${candidate.jobId}`,
+            status: this.displayStatus(row),
+            firstSeenAt: candidate.firstSeenAt,
+            durationSeconds: candidate.durationSeconds,
+            sizeBytes: candidate.sizeBytes,
+            isCanonical: candidate.jobId === duplicates.recommendedJobId
+          };
+        })
+      },
       links: {
         scriberr: `${this.config().scriberrPublicUrl}/audio/${encodeURIComponent(jobId)}`,
         notion: notion?.page_url ?? null

@@ -392,6 +392,8 @@ test("jobs API identifies same-filename recordings discovered within one hour", 
   value.db.discover("first", "", "2026-09-29T14:00:00Z", "webhook", "Standard recording 31.mp3");
   value.db.discover("duplicate", "", "2026-09-29T14:45:00Z", "webhook", "standard RECORDING 31.mp3");
   value.db.discover("later", "", "2026-09-29T16:00:00Z", "webhook", "Standard recording 31.mp3");
+  value.db.updateJob("first", { recording_duration_seconds: 151, recording_size_bytes: 6_300_000 });
+  value.db.updateJob("duplicate", { recording_duration_seconds: 1078, recording_size_bytes: 45_100_000 });
   await withServer(value, request, async (origin) => {
     const headers = { Authorization: "Bearer browser-token" };
     const list = await (await fetch(`${origin}/sidecarr/api/jobs`, { headers })).json() as { jobs: Array<{ id: string; likelyDuplicateCount: number }> };
@@ -399,8 +401,18 @@ test("jobs API identifies same-filename recordings discovered within one hour", 
     assert.equal(list.jobs.find((job) => job.id === "duplicate")?.likelyDuplicateCount, 1);
     assert.equal(list.jobs.find((job) => job.id === "later")?.likelyDuplicateCount, 0);
 
-    const detail = await (await fetch(`${origin}/sidecarr/api/jobs/first`, { headers })).json() as { likelyDuplicates: Array<{ id: string }> };
-    assert.deepEqual(detail.likelyDuplicates.map((job) => job.id), ["duplicate"]);
+    type duplicateGroup = { recommendedJobId: string; jobs: Array<{ id: string; durationSeconds: number | null; sizeBytes: number | null; isCanonical: boolean }> };
+    const detail = await (await fetch(`${origin}/sidecarr/api/jobs/first`, { headers })).json() as { duplicates: duplicateGroup };
+    assert.equal(detail.duplicates.recommendedJobId, "duplicate");
+    assert.deepEqual(detail.duplicates.jobs.map((job) => job.id), ["duplicate", "first"]);
+    const first = detail.duplicates.jobs.find((job) => job.id === "first")!;
+    assert.equal(first.isCanonical, false);
+    assert.equal(first.durationSeconds, 151);
+    assert.equal(first.sizeBytes, 6_300_000);
+
+    const solo = await (await fetch(`${origin}/sidecarr/api/jobs/later`, { headers })).json() as { duplicates: duplicateGroup };
+    assert.equal(solo.duplicates.recommendedJobId, "later");
+    assert.deepEqual(solo.duplicates.jobs.map((job) => job.id), ["later"]);
   });
 });
 

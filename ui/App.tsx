@@ -83,7 +83,10 @@ type OperationOutcome = {
 type JobDetailsPayload = {
   job: JobSummary;
   warnings: Array<{ code: string; title: string; message: string; actionRequired: boolean }>;
-  likelyDuplicates: Array<{ id: string; title: string; status: string; firstSeenAt: string }>;
+  duplicates: {
+    recommendedJobId: string;
+    jobs: Array<{ id: string; title: string; status: string; firstSeenAt: string; durationSeconds: number | null; sizeBytes: number | null; isCanonical: boolean }>;
+  };
   links: { scriberr: string; notion: string | null };
   history: Array<{ attempt: number; state: string; scriberrStatus: string | null; error: string | null; occurredAt: string }>;
   destinations: {
@@ -596,9 +599,14 @@ function JobDetails({ token, jobId, back, openJob }: { token: string; jobId: str
         <button className="secondary-button" disabled={Boolean(actionRunning)} onClick={() => void mutate("cancel-retranscribe")}>{actionRunning === "cancel-retranscribe" ? "Cancelling…" : "Cancel queued re-transcription"}</button>
       </aside>}
       {payload.actions.retranscription.latest?.status === "failed" && <div className="error-banner"><strong>Re-transcription did not start</strong><span>{payload.actions.retranscription.latest.error}</span></div>}
-      {payload.likelyDuplicates.length > 0 && <aside className="duplicate-banner">
-        <div><strong>Likely duplicate recordings</strong><p>{payload.likelyDuplicates.length} other {payload.likelyDuplicates.length === 1 ? "job has" : "jobs have"} the same filename and arrived within one hour. Review them before removing anything in Scriberr.</p></div>
-        <div className="duplicate-links">{payload.likelyDuplicates.map((candidate) => <button key={candidate.id} onClick={() => openJob(candidate.id)}><span>{formatTime(candidate.firstSeenAt)}</span><strong>{candidate.status}</strong><b aria-hidden="true">›</b></button>)}</div>
+      {payload.duplicates.jobs.length > 1 && <aside className="duplicate-banner">
+        <div><strong>Likely duplicate recordings</strong><p>{payload.duplicates.jobs.length - 1} other {payload.duplicates.jobs.length === 2 ? "job has" : "jobs have"} the same filename and arrived within one hour. Sidecarr recommends the longest recording as canonical. Review before deleting anything in Scriberr.</p></div>
+        <div className="duplicate-links">{payload.duplicates.jobs.map((candidate) => <button key={candidate.id} className={candidate.isCanonical ? "canonical" : undefined} onClick={() => openJob(candidate.id)}>
+          <span className="duplicate-title"><strong>{candidate.title}</strong>{candidate.isCanonical && <><em>Recommended</em></>}</span>
+          <span className="duplicate-meta">{formatDuration(candidate.durationSeconds)} · {formatFileSize(candidate.sizeBytes)}</span>
+          <span className={`status-badge ${statusTone(candidate.status)}`}>{candidate.status}</span>
+          <b aria-hidden="true">›</b>
+        </button>)}</div>
       </aside>}
       <div className="detail-links"><a className="primary-button link-button" href={payload.links.scriberr}>Open in Scriberr ↗</a>{payload.links.notion && <a className="secondary-button link-button" href={payload.links.notion}>Open in Notion ↗</a>}<button className="secondary-button" disabled={!payload.actions.retranscription.canRequest || Boolean(actionRunning)} onClick={() => setConfirmRetranscription(true)}>{retranscribeLabel}</button></div>
       <div className="detail-grid">

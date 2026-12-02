@@ -145,10 +145,12 @@ h1 { margin: 0; font-size: clamp(32px, 4vw, 46px); letter-spacing: -.04em; }
 .modal-actions { margin-top: 24px; display: flex; justify-content: flex-end; gap: 10px; }
 .duplicate-banner p { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .duplicate-links { display: grid; gap: 7px; }
-.duplicate-links button { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); color: var(--text); display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; text-align: left; }
+.duplicate-links button { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); color: var(--text); display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; text-align: left; }
 .duplicate-links button:hover { border-color: var(--accent); }
-.duplicate-links span { color: var(--muted); font-size: 11px; }
-.duplicate-links strong { font-size: 11px; }
+.duplicate-links button.canonical { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+.duplicate-links .duplicate-title strong { font-size: 13px; color: var(--text); }
+.duplicate-links .duplicate-title em { margin-left: 8px; font-size: 11px; color: var(--accent); }
+.duplicate-links .duplicate-meta { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .detail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .detail-grid article { min-width: 0; padding: 17px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
 .detail-grid span, .destination-card header span:first-child { display: block; margin-bottom: 7px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
