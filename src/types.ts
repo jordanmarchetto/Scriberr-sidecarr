@@ -77,6 +77,7 @@ export type JobRow = {
   recording_duration_seconds: number | null;
   recording_metadata_checked_at: string | null;
   last_error: string | null;
+  superseded_at: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -103,6 +104,12 @@ export type JobStateHistoryRow = {
   scriberr_status: string | null;
   error: string | null;
   occurred_at: string;
+};
+
+export type DuplicateResolutionRow = {
+  canonical_job_id: string;
+  candidate_job_id: string;
+  requested_at: string;
 };
 
 export type ScriberrSummaryTemplate = {

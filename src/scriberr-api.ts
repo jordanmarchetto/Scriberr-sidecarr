@@ -38,6 +38,20 @@ export class ScriberrApi {
     return this.request<ScriberrJob>(`/api/v1/transcription/${encodeURIComponent(jobId)}`);
   }
 
+  // No retries: deletion is a user-confirmed action and the service layer treats
+  // "already gone" as success, so retrying a failed delete would redo work.
+  async deleteJob(jobId: string): Promise<void> {
+    const response = await this.fetch(`/api/v1/transcription/${encodeURIComponent(jobId)}`, {
+      method: "DELETE"
+    }, this.config.apiTimeoutMs);
+    if (response.status === 404) return;
+    if (!response.ok) {
+      this.metrics.incrementApiFailure();
+      await this.throwResponse(response);
+    }
+    await response.body?.cancel();
+  }
+
   async listJobsUpdatedAfter(updatedAfter: string): Promise<ScriberrJobListResponse> {
     const query = new URLSearchParams({
       page: "1",

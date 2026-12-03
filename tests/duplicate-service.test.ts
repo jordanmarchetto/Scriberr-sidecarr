@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { StateStore } from "../src/db.ts";
-import { DuplicateService } from "../src/duplicate-service.ts";
+import { DuplicateService, type DuplicateResolutionApi } from "../src/duplicate-service.ts";
 
 const openDb = (): { db: StateStore; close: () => void } => {
   const directory = mkdtempSync(path.join(tmpdir(), "scriberr-sidecarr-duplicate-service-"));
@@ -101,6 +101,82 @@ test("an unknown job is refused", () => {
   const { db, close } = openDb();
   try {
     assert.throws(() => new DuplicateService(db).duplicateGroup("missing"), /Job not found/);
+  } finally {
+    close();
+  }
+});
+
+const mockApi = (): { api: DuplicateResolutionApi; deleted: string[] } => {
+  const deleted: string[] = [];
+  return { deleted, api: { deleteJob: async (jobId: string) => { deleted.push(jobId); } } };
+};
+
+test("confirmation deletes each candidate, marks them superseded, and records the audit", async () => {
+  const { db, close } = openDb();
+  try {
+    const base = "2026-09-29T14:";
+    db.discover("job-1026", "", `${base}26:00Z`, "webhook", "Standard recording 31.mp3");
+    db.discover("job-1027", "", `${base}27:00Z`, "webhook", "Standard recording 31.mp3");
+    db.discover("job-1030", "", `${base}30:00Z`, "webhook", "Standard recording 31.mp3");
+    const { api, deleted } = mockApi();
+    const result = await new DuplicateService(db, api).confirmDuplicateResolution("job-1026", ["job-1027", "job-1030"]);
+
+    assert.deepEqual(deleted, ["job-1027", "job-1030"]);
+    assert.equal(db.getJob("job-1027")!.superseded_at, result.requestedAt);
+    assert.equal(db.getJob("job-1030")!.superseded_at, result.requestedAt);
+    assert.equal(db.getJob("job-1026")!.superseded_at, null);
+    assert.equal(result.canonicalJobId, "job-1026");
+    assert.deepEqual(result.supersededJobIds, ["job-1027", "job-1030"]);
+    assert.deepEqual(db.latestDuplicateResolutions("job-1026").map((row) => row.candidate_job_id), ["job-1027", "job-1030"]);
+  } finally {
+    close();
+  }
+});
+
+test("re-running the same confirmation succeeds without double work", async () => {
+  const { db, close } = openDb();
+  try {
+    db.discover("job-a", "", "2026-09-29T14:00:00Z", "webhook", "Take 9.mp3");
+    db.discover("job-b", "", "2026-09-29T14:10:00Z", "webhook", "Take 9.mp3");
+    const { api, deleted } = mockApi();
+    const service = new DuplicateService(db, api);
+    const first = await service.confirmDuplicateResolution("job-a", ["job-b"]);
+    const second = await service.confirmDuplicateResolution("job-a", ["job-b"]);
+
+    assert.deepEqual(deleted, ["job-b"]);
+    assert.equal(second.requestedAt, first.requestedAt);
+    assert.equal(db.latestDuplicateResolutions("job-a").length, 1);
+  } finally {
+    close();
+  }
+});
+
+test("a job with no candidates is refused", async () => {
+  const { db, close } = openDb();
+  try {
+    db.discover("solo", "", "2026-09-29T14:00:00Z", "webhook", "Take 10.mp3");
+    const { api, deleted } = mockApi();
+    await assert.rejects(new DuplicateService(db, api).confirmDuplicateResolution("solo", []), /No duplicate candidates/);
+    assert.deepEqual(deleted, []);
+    assert.equal(db.getJob("solo")!.superseded_at, null);
+    assert.equal(db.latestDuplicateResolutions("solo").length, 0);
+  } finally {
+    close();
+  }
+});
+
+test("a non-group job id is refused without partial work", async () => {
+  const { db, close } = openDb();
+  try {
+    db.discover("job-a", "", "2026-09-29T14:00:00Z", "webhook", "Take 11.mp3");
+    db.discover("job-b", "", "2026-09-29T14:10:00Z", "webhook", "Take 11.mp3");
+    db.discover("other", "", "2026-09-29T14:20:00Z", "webhook", "Take 12.mp3");
+    const { api, deleted } = mockApi();
+    await assert.rejects(new DuplicateService(db, api).confirmDuplicateResolution("job-a", ["other"]), /not a duplicate candidate/);
+    assert.deepEqual(deleted, []);
+    assert.equal(db.getJob("job-b")!.superseded_at, null);
+    assert.equal(db.getJob("other")!.superseded_at, null);
+    assert.equal(db.latestDuplicateResolutions("job-a").length, 0);
   } finally {
     close();
   }

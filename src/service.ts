@@ -141,11 +141,17 @@ export class SidecarService {
     } catch (error) {
       const missing = error instanceof ScriberrApiError && error.status === 404;
       const wasMissing = previous.sidecar_state === "job_missing";
+      const superseded = previous.superseded_at !== null;
       this.db.updateJob(previous.job_id, {
         last_checked_at: checkedAt,
-        last_error: this.safeError(error),
-        ...(missing ? { scriberr_status: "not_found", sidecar_state: "job_missing" } : {})
+        // A superseded job was deleted by the duplicate resolution, so a 404 is expected and not an error.
+        ...(superseded ? {} : { last_error: this.safeError(error) }),
+        ...(missing && !superseded ? { scriberr_status: "not_found", sidecar_state: "job_missing" } : {})
       });
+      if (missing && superseded) {
+        this.logger.info({ jobId: previous.job_id }, "Scriberr job confirmed gone after supersession; record left untouched");
+        return true;
+      }
       if (missing) {
         if (!wasMissing) this.db.recordJobState(this.db.getJob(previous.job_id)!, checkedAt);
         this.logger.info({ jobId: previous.job_id }, "Scriberr job no longer exists; marked terminal until a new signal arrives");
@@ -400,6 +406,8 @@ export class SidecarService {
   }
 
   private shouldPoll(job: JobRow, signals: WebhookSignalRow[] = []): boolean {
+    // Superseded jobs are intentionally deleted from Scriberr; never poll them again.
+    if (job.superseded_at !== null) return false;
     const elapsed = job.last_checked_at ? Date.now() - Date.parse(job.last_checked_at) : Number.POSITIVE_INFINITY;
     const hasNewSignal = signals.some((signal) => !job.last_checked_at || Date.parse(signal.received_at) > Date.parse(job.last_checked_at));
     if (hasNewSignal) return true;

@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { chmodSync } from "node:fs";
 import { sanitizeError } from "./errors.js";
-import type { JobActionRow, JobRow, JobStateHistoryRow, ScriberrWebhookPayload, SidecarState, WebhookSignalRow } from "./types.js";
+import type { DuplicateResolutionRow, JobActionRow, JobRow, JobStateHistoryRow, ScriberrWebhookPayload, SidecarState, WebhookSignalRow } from "./types.js";
 
 export type PendingEvent = {
   id: number;
@@ -126,6 +126,7 @@ export class StateStore {
         recording_duration_seconds REAL,
         recording_metadata_checked_at TEXT,
         last_error TEXT,
+        superseded_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -272,6 +273,17 @@ export class StateStore {
 
       CREATE INDEX IF NOT EXISTS job_state_history_job_idx
         ON job_state_history(job_id, id);
+
+      CREATE TABLE IF NOT EXISTS duplicate_resolutions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        canonical_job_id TEXT NOT NULL,
+        candidate_job_id TEXT NOT NULL,
+        requested_at TEXT NOT NULL,
+        UNIQUE(canonical_job_id, candidate_job_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS duplicate_resolutions_canonical_idx
+        ON duplicate_resolutions(canonical_job_id, id);
     `);
     const jobColumns = this.db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
     if (!jobColumns.some((column) => column.name === "title")) {
@@ -309,6 +321,9 @@ export class StateStore {
     }
     if (!jobColumns.some((column) => column.name === "recording_metadata_checked_at")) {
       this.db.exec("ALTER TABLE jobs ADD COLUMN recording_metadata_checked_at TEXT");
+    }
+    if (!jobColumns.some((column) => column.name === "superseded_at")) {
+      this.db.exec("ALTER TABLE jobs ADD COLUMN superseded_at TEXT");
     }
     const operationColumns = this.db.prepare("PRAGMA table_info(notebook_operations)").all() as Array<{ name: string }>;
     if (!operationColumns.some((column) => column.name === "acknowledged_at")) {
@@ -484,6 +499,27 @@ export class StateStore {
         AND julianday(first_seen_at) BETWEEN julianday(?) AND julianday(?)
       ORDER BY first_seen_at DESC, job_id DESC
     `).all(jobId, title, earliest, latest) as JobRow[];
+  }
+
+  recordDuplicateResolution(canonicalJobId: string, candidateJobIds: string[], requestedAt: string): void {
+    const insert = this.db.prepare(`
+      INSERT INTO duplicate_resolutions (canonical_job_id, candidate_job_id, requested_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(canonical_job_id, candidate_job_id) DO NOTHING
+    `);
+    this.db.transaction(() => {
+      for (const candidateJobId of candidateJobIds) insert.run(canonicalJobId, candidateJobId, requestedAt);
+    })();
+  }
+
+  // One row per candidate; the unique pair keeps a re-confirmed resolution from duplicating the audit.
+  latestDuplicateResolutions(jobId: string): DuplicateResolutionRow[] {
+    return this.db.prepare(`
+      SELECT canonical_job_id, candidate_job_id, requested_at
+      FROM duplicate_resolutions
+      WHERE canonical_job_id = ?
+      ORDER BY id
+    `).all(jobId) as DuplicateResolutionRow[];
   }
 
   jobStateHistory(jobId: string): JobStateHistoryRow[] {
@@ -678,8 +714,10 @@ export class StateStore {
       job_ready_outcome = NULL,
       job_ready_suppressed = 0,
       last_error = NULL,
+      superseded_at = NULL,
       updated_at = ?
       WHERE job_id = ?`).run(summaryBaselineId, now, jobId);
+    // A re-run in Scriberr is a fresh snapshot, so the superseded mark no longer applies.
     const job = this.getJob(jobId)!;
     this.recordJobState(job, now);
     return job;

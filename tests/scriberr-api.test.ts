@@ -304,3 +304,39 @@ test("title generation prefers the summary template's model over SIDECARR_SUMMAR
     await close(server);
   }
 });
+
+test("deleteJob resolves on 200 and 404 and fails without retries on 500", async () => {
+  let failures = 0;
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    const path = request.url ?? "";
+    requests.push(path);
+    if (path.endsWith("/gone")) {
+      response.writeHead(404);
+      response.end();
+    } else if (path.endsWith("/broken")) {
+      failures += 1;
+      response.writeHead(500);
+      response.end("server error");
+    } else {
+      response.writeHead(204);
+      response.end();
+    }
+  });
+
+  try {
+    const url = await listen(server);
+    const api = new ScriberrApi(loadConfig({
+      SIDECARR_SCRIBERR_URL: url,
+      SIDECARR_SCRIBERR_API_KEY: "api-key",
+      SIDECARR_API_MAX_ATTEMPTS: "3"
+    }));
+    await api.deleteJob("ok-job");
+    await api.deleteJob("gone");
+    await assert.rejects(() => api.deleteJob("broken"), ScriberrApiError);
+    assert.deepEqual(requests, ["/api/v1/transcription/ok-job", "/api/v1/transcription/gone", "/api/v1/transcription/broken"]);
+    assert.equal(failures, 1);
+  } finally {
+    await close(server);
+  }
+});
