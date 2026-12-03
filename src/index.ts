@@ -95,7 +95,8 @@ try {
       },
       proposeSilenceRange: (jobId) => runtime.trim.proposeSilenceRange(jobId),
       createTrimmedRecording: (jobId, range) => runtime.trim.createTrimmedRecording(jobId, range),
-      streamJobAudio: (jobId) => runtime.trim.streamJobAudio(jobId)
+      streamJobAudio: (jobId) => runtime.trim.streamJobAudio(jobId),
+      confirmDuplicateResolution: (jobId, candidates) => runtime.duplicates.confirmDuplicateResolution(jobId, candidates)
     }
   );
   const receiver = new WebhookReceiver(

@@ -9,7 +9,8 @@ import { StateStore } from "./db.js";
 import { sanitizeError } from "./errors.js";
 import { AudioTrimError, type TrimRange } from "./audio-trim-service.js";
 import { JobActionError } from "./job-action-service.js";
-import { DuplicateService } from "./duplicate-service.js";
+import { DuplicateService, type DuplicateResolution } from "./duplicate-service.js";
+import { ScriberrApiError } from "./scriberr-api.js";
 import type { ScriberrReadinessStatus } from "./scriberr-readiness.js";
 import type { JobActionRow, JobRow, SidecarState } from "./types.js";
 
@@ -46,6 +47,7 @@ type UiActions = {
   proposeSilenceRange(jobId: string): Promise<TrimRange | null>;
   createTrimmedRecording(jobId: string, range: TrimRange): Promise<{ jobId: string; title: string; status: string }>;
   streamJobAudio(jobId: string): Promise<Response>;
+  confirmDuplicateResolution(jobId: string, candidateJobIds: string[]): Promise<DuplicateResolution>;
 };
 
 const activeJobStates = new Set<SidecarState>([
@@ -122,6 +124,11 @@ export class UiServer {
     const trimMatch = url.pathname.match(new RegExp(`^${this.basePath}/api/jobs/([^/]+)/actions/trim$`));
     if (trimMatch) {
       await this.trimAction(request, response, trimMatch[1]);
+      return true;
+    }
+    const duplicateResolutionMatch = url.pathname.match(new RegExp(`^${this.basePath}/api/jobs/([^/]+)/actions/duplicate-resolution$`));
+    if (duplicateResolutionMatch) {
+      await this.duplicateResolutionAction(request, response, duplicateResolutionMatch[1]);
       return true;
     }
     const jobMatch = url.pathname.match(new RegExp(`^${this.basePath}/api/jobs/([^/]+)$`));
@@ -390,9 +397,16 @@ export class UiServer {
             firstSeenAt: candidate.firstSeenAt,
             durationSeconds: candidate.durationSeconds,
             sizeBytes: candidate.sizeBytes,
-            isCanonical: candidate.jobId === duplicates.recommendedJobId
+            isCanonical: candidate.jobId === duplicates.recommendedJobId,
+            supersededAt: row.superseded_at,
+            notionPage: this.db.getNotebookPage(candidate.jobId, "notion")?.page_url ?? null
           };
-        })
+        }),
+        // Minimal audit: the canonical job is this payload's job; one entry per superseded candidate.
+        resolutions: this.db.latestDuplicateResolutions(jobId).map((entry) => ({
+          candidateJobId: entry.candidate_job_id,
+          requestedAt: entry.requested_at
+        }))
       },
       links: {
         scriberr: `${this.config().scriberrPublicUrl}/audio/${encodeURIComponent(jobId)}`,
@@ -546,9 +560,9 @@ export class UiServer {
   }
 
   private actionError(response: ServerResponse, error: unknown): void {
-    const known = error instanceof JobActionError || error instanceof AudioTrimError;
+    const known = error instanceof JobActionError || error instanceof AudioTrimError || error instanceof ScriberrApiError;
     const status = known ? error.status : 502;
-    this.respondJson(response, status, { error: known ? error.message : "Unable to complete the job action" });
+    this.respondJson(response, status, { error: known ? sanitizeError(error) : "Unable to complete the job action" });
   }
 
   private async jobAudio(request: IncomingMessage, response: ServerResponse, encodedJobId: string): Promise<void> {
@@ -620,6 +634,31 @@ export class UiServer {
       }
       const created = await this.actions.createTrimmedRecording(jobId, { startSeconds: candidate.startSeconds, endSeconds: candidate.endSeconds });
       this.respondJson(response, 202, created);
+    } catch (error) {
+      this.actionError(response, error);
+    }
+  }
+
+  private async duplicateResolutionAction(request: IncomingMessage, response: ServerResponse, encodedJobId: string): Promise<void> {
+    if (request.method !== "POST") return this.methodNotAllowed(response, "POST");
+    if (!this.actions) return this.respondJson(response, 503, { error: "Job actions are unavailable" });
+    if (!await this.authorizeMutation(request, response)) return;
+    const jobId = this.decodedJobId(encodedJobId, response);
+    if (!jobId) return;
+    if (!this.db.getJob(jobId)) return this.respondJson(response, 404, { error: "job not found" });
+    try {
+      const body = await this.readJson(request);
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new JobActionError(422, "The resolution request is invalid");
+      const candidates = (body as { candidates?: unknown }).candidates;
+      if (!Array.isArray(candidates) || candidates.length === 0) throw new JobActionError(422, "Select at least one candidate to supersede");
+      const members = new Set(new DuplicateService(this.db).duplicateGroup(jobId).jobs.map((candidate) => candidate.jobId));
+      for (const candidate of candidates) {
+        if (typeof candidate !== "string" || candidate.trim() === "") throw new JobActionError(422, "The resolution request is invalid");
+        if (candidate === jobId) throw new JobActionError(422, "The canonical job cannot supersede itself");
+        if (!members.has(candidate)) throw new JobActionError(422, `Job ${candidate} is not a duplicate candidate of ${jobId}`);
+      }
+      const resolution = await this.actions.confirmDuplicateResolution(jobId, candidates);
+      this.respondJson(response, 200, { resolution });
     } catch (error) {
       this.actionError(response, error);
     }

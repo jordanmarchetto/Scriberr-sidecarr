@@ -11,6 +11,7 @@ import { NotebookService } from "./notebook-service.js";
 import { NotionPublisher } from "./notion-publisher.js";
 import { NotificationService } from "./notification-service.js";
 import { AudioTrimService } from "./audio-trim-service.js";
+import { DuplicateService } from "./duplicate-service.js";
 import { ScriberrApi } from "./scriberr-api.js";
 import { ScriberrReadinessGate, type ScriberrReadinessStatus } from "./scriberr-readiness.js";
 import { SidecarService } from "./service.js";
@@ -25,6 +26,7 @@ export class BackgroundRuntime {
   private readonly service: SidecarService;
   readonly actions: JobActionService;
   readonly trim: AudioTrimService;
+  readonly duplicates: DuplicateService;
   private closed = false;
 
   constructor(
@@ -36,6 +38,7 @@ export class BackgroundRuntime {
     const api = new ScriberrApi(config, metrics, logger);
     this.actions = new JobActionService(db, api, logger);
     this.trim = new AudioTrimService(api, logger);
+    this.duplicates = new DuplicateService(db, api);
     this.readiness = new ScriberrReadinessGate(api, logger);
     this.registration = new WebhookRegistration(config, db, api, logger);
     const runtimeConfig = { ...config, webhookSecret: this.registration.secret };

@@ -85,7 +85,8 @@ type JobDetailsPayload = {
   warnings: Array<{ code: string; title: string; message: string; actionRequired: boolean }>;
   duplicates: {
     recommendedJobId: string;
-    jobs: Array<{ id: string; title: string; status: string; firstSeenAt: string; durationSeconds: number | null; sizeBytes: number | null; isCanonical: boolean }>;
+    jobs: Array<{ id: string; title: string; status: string; firstSeenAt: string; durationSeconds: number | null; sizeBytes: number | null; isCanonical: boolean; supersededAt: string | null; notionPage: string | null }>;
+    resolutions: Array<{ candidateJobId: string; requestedAt: string }>;
   };
   links: { scriberr: string; notion: string | null };
   history: Array<{ attempt: number; state: string; scriberrStatus: string | null; error: string | null; occurredAt: string }>;
@@ -438,6 +439,10 @@ function JobDetails({ token, jobId, back, openJob }: { token: string; jobId: str
   const [trimBusy, setTrimBusy] = useState(false);
   const [trimCreated, setTrimCreated] = useState<{ jobId: string; title: string } | null>(null);
   const [trimError, setTrimError] = useState("");
+  const [confirmDuplicate, setConfirmDuplicate] = useState(false);
+  const [candidateSelection, setCandidateSelection] = useState<Record<string, boolean>>({});
+  const [duplicateBusy, setDuplicateBusy] = useState(false);
+  const [duplicateError, setDuplicateError] = useState("");
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setRefreshing(true);
@@ -577,6 +582,35 @@ function JobDetails({ token, jobId, back, openJob }: { token: string; jobId: str
     }
   };
 
+  const isCanonical = payload?.duplicates.jobs.some((candidate) => candidate.id === jobId && candidate.isCanonical) ?? false;
+  const duplicateCandidates = (payload?.duplicates.jobs ?? []).filter((candidate) => !candidate.isCanonical);
+  const pendingCandidates = duplicateCandidates.filter((candidate) => candidate.supersededAt === null);
+  const selectedCount = pendingCandidates.filter((candidate) => candidateSelection[candidate.id] !== false).length;
+  const candidateTitle = (candidateId: string): string =>
+    payload?.duplicates.jobs.find((candidate) => candidate.id === candidateId)?.title ?? candidateId;
+
+  const confirmDuplicates = async () => {
+    const selected = pendingCandidates.filter((candidate) => candidateSelection[candidate.id] !== false);
+    setDuplicateBusy(true);
+    setDuplicateError("");
+    try {
+      const response = await fetch(`${basePath}/api/jobs/${encodeURIComponent(jobId)}/actions/duplicate-resolution`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Sidecarr-Request": "1" },
+        body: JSON.stringify({ candidates: selected.map((candidate) => candidate.id) })
+      });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? `Confirmation failed with HTTP ${response.status}`);
+      setConfirmDuplicate(false);
+      setCandidateSelection({});
+      await load();
+    } catch (duplicateError) {
+      setDuplicateError(duplicateError instanceof Error ? duplicateError.message : "Unable to confirm the resolution");
+    } finally {
+      setDuplicateBusy(false);
+    }
+  };
+
   if (!payload && !error) return <CenteredState title="Loading job" message="Reading Sidecarr's operational history…" />;
   if (!payload) return <section><button className="back-button" onClick={back}>← Jobs</button><article className="empty-state"><h2>Job unavailable</h2><p>{error}</p><button className="primary-button" onClick={() => void load()}>Try again</button></article></section>;
   const { job } = payload;
@@ -600,7 +634,11 @@ function JobDetails({ token, jobId, back, openJob }: { token: string; jobId: str
       </aside>}
       {payload.actions.retranscription.latest?.status === "failed" && <div className="error-banner"><strong>Re-transcription did not start</strong><span>{payload.actions.retranscription.latest.error}</span></div>}
       {payload.duplicates.jobs.length > 1 && <aside className="duplicate-banner">
-        <div><strong>Likely duplicate recordings</strong><p>{payload.duplicates.jobs.length - 1} other {payload.duplicates.jobs.length === 2 ? "job has" : "jobs have"} the same filename and arrived within one hour. Sidecarr recommends the longest recording as canonical. Review before deleting anything in Scriberr.</p></div>
+        <div>
+          <strong>Likely duplicate recordings</strong><p>{payload.duplicates.jobs.length - 1} other {payload.duplicates.jobs.length === 2 ? "job has" : "jobs have"} the same filename and arrived within one hour. Sidecarr recommends the longest recording as canonical. Review before deleting anything in Scriberr.</p>
+          {isCanonical && pendingCandidates.length > 0 && <button className="secondary-button duplicate-review-button" disabled={duplicateBusy || Boolean(actionRunning)} onClick={() => setConfirmDuplicate(true)}>Review candidates</button>}
+          {payload.duplicates.resolutions.length > 0 && <div className="duplicate-audit"><strong>Superseded</strong>{payload.duplicates.resolutions.map((entry) => <span key={entry.candidateJobId}><span className="duplicate-audit-title">{candidateTitle(entry.candidateJobId)}</span><time>{formatTime(entry.requestedAt)}</time></span>)}</div>}
+        </div>
         <div className="duplicate-links">{payload.duplicates.jobs.map((candidate) => <button key={candidate.id} className={candidate.isCanonical ? "canonical" : undefined} onClick={() => openJob(candidate.id)}>
           <span className="duplicate-title"><strong>{candidate.title}</strong>{candidate.isCanonical && <><em>Recommended</em></>}</span>
           <span className="duplicate-meta">{formatDuration(candidate.durationSeconds)} · {formatFileSize(candidate.sizeBytes)}</span>
@@ -683,6 +721,33 @@ function JobDetails({ token, jobId, back, openJob }: { token: string; jobId: str
           <p>Scriberr will reuse the previous transcription settings and replace its current transcript and summary. Sidecarr will preserve the previous generated content in Notion and keep your Notes.</p>
           {job.state.includes("summary") && <p className="inline-note">The request will remain queued until the current summary finishes.</p>}
           <div className="modal-actions"><button className="secondary-button" disabled={Boolean(actionRunning)} onClick={() => setConfirmRetranscription(false)}>Cancel</button><button className="primary-button" disabled={Boolean(actionRunning)} onClick={() => void mutate("retranscribe")}>{actionRunning === "retranscribe" ? "Requesting…" : failedState ? "Re-run" : "Re-transcribe"}</button></div>
+        </section>
+      </div>}
+      {confirmDuplicate && payload && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setConfirmDuplicate(false); }}>
+        <section className="confirmation-modal" role="dialog" aria-modal="true" aria-labelledby="duplicate-resolution-title">
+          <div className="eyebrow">Duplicate resolution</div><h2 id="duplicate-resolution-title">Supersede these recordings?</h2>
+          <p>Confirming deletes the selected jobs in Scriberr and marks them as superseded in Sidecarr. The recommended recording stays canonical. Sidecarr never cleans up recordings on its own.</p>
+          <div className="duplicate-preview">
+            {payload.duplicates.jobs.filter((candidate) => candidate.isCanonical).map((candidate) => <div key={candidate.id} className="preview-row kept">
+              <strong>Kept · {candidate.title}</strong>
+              <span className="preview-row-detail">
+                <span>Recording: {formatDuration(candidate.durationSeconds)} · {formatFileSize(candidate.sizeBytes)}</span>
+                <span>Notion page: {candidate.notionPage ? <a href={candidate.notionPage} rel="noreferrer">open page ↗</a> : "No managed page"}</span>
+                <span>Sidecarr record: {candidate.status} · first seen {formatTime(candidate.firstSeenAt)}</span>
+              </span>
+            </div>)}
+            {duplicateCandidates.map((candidate) => <label key={candidate.id} className={`preview-row${candidate.supersededAt !== null ? " superseded" : ""}`}>
+              {candidate.supersededAt === null && <input type="checkbox" checked={candidateSelection[candidate.id] !== false} onChange={(event) => setCandidateSelection((current) => ({ ...current, [candidate.id]: event.target.checked }))} />}
+              <span className="preview-row-detail">
+                <strong>{candidate.supersededAt ? "Superseded · " : "Will be superseded · "}{candidate.title}</strong>
+                <span>Recording: {formatDuration(candidate.durationSeconds)} · {formatFileSize(candidate.sizeBytes)}</span>
+                <span>Notion page: {candidate.notionPage ? <a href={candidate.notionPage} rel="noreferrer">open page ↗</a> : "No managed page"}</span>
+                <span>Sidecarr record: {candidate.status} · first seen {formatTime(candidate.firstSeenAt)}</span>
+              </span>
+            </label>)}
+          </div>
+          {duplicateError && <div className="error-banner" role="alert">{duplicateError}</div>}
+          <div className="modal-actions"><button className="secondary-button" disabled={duplicateBusy} onClick={() => setConfirmDuplicate(false)}>Cancel</button><button className="primary-button" disabled={duplicateBusy || selectedCount === 0} onClick={() => void confirmDuplicates()}>{duplicateBusy ? "Confirming…" : `Supersede ${selectedCount} ${selectedCount === 1 ? "recording" : "recordings"}`}</button></div>
         </section>
       </div>}
     </section>

@@ -8,7 +8,8 @@ import pino from "pino";
 import { ScriberrBrowserAuth } from "../src/browser-auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { ConfigurationManager } from "../src/configuration-manager.ts";
-import { StateStore } from "../src/db.ts";
+import { StateStore, type NotebookPageRow } from "../src/db.ts";
+import { DuplicateService } from "../src/duplicate-service.ts";
 import { Metrics } from "../src/metrics.ts";
 import { UiServer } from "../src/ui-server.ts";
 import { WebhookReceiver } from "../src/webhook-receiver.ts";
@@ -453,5 +454,107 @@ test("job actions require same-origin authentication and expose durable re-trans
     const cancelled = await fetch(endpoint, { method: "DELETE", headers: { ...auth, Origin: origin } });
     assert.equal(cancelled.status, 200);
     assert.equal(value.db.latestJobAction("action-job")?.status, "cancelled");
+  }, actions);
+});
+
+function notionPageRow(jobId: string, pageUrl: string): NotebookPageRow {
+  return {
+    job_id: jobId, provider: "notion", parent_page_id: "parent", page_id: `page-${jobId}`, page_url: pageUrl, current_attempt: 1,
+    status_block_id: "b1", metadata_table_id: "t1", classification_table_id: "t2", person_row_id: "r1", appointment_type_row_id: "r2", tags_row_id: "r3", review_status_row_id: "r4",
+    person_value: null, person_provenance: "suggested", appointment_type_value: null, appointment_type_provenance: "suggested", tags_value: null, tags_provenance: "suggested", review_status_value: null, review_status_provenance: "suggested",
+    classification_checked_at: null, audio_container_id: "c1", audio_block_id: null, audio_state: "skipped",
+    summary_container_id: "c2", summary_block_ids_json: "[]", summary_hash: null,
+    transcript_page_id: "p1", transcript_block_ids_json: "[]", transcript_hash: null,
+    versions_container_id: "c3", last_status: "succeeded", last_title: null,
+    created_at: "2026-09-30T12:10:00Z", updated_at: "2026-09-30T12:10:00Z"
+  };
+}
+
+function resolutionDetail(detail: unknown): {
+  recommendedJobId: string;
+  jobs: Array<{ id: string; status: string; supersededAt: string | null; notionPage: string | null; isCanonical: boolean }>;
+  resolutions: Array<{ candidateJobId: string; requestedAt: string }>;
+} {
+  return (detail as { duplicates: never }).duplicates;
+}
+
+test("duplicate resolution requires confirmation, deletes only candidates, and records an audit", async () => {
+  const value = scenario();
+  const request: typeof fetch = async (_input, init) => new Headers(init?.headers).has("authorization")
+    ? Response.json({ ok: true })
+    : Response.json({ error: "unauthorized" }, { status: 401 });
+  value.db.discover("canonical", "", "2026-09-30T12:00:00Z", "webhook", "Standard recording 31.mp3");
+  value.db.discover("short-snapshot", "", "2026-09-30T12:01:00Z", "webhook", "standard RECORDING 31.mp3");
+  value.db.discover("mid-snapshot", "", "2026-09-30T12:02:00Z", "webhook", "Standard Recording 31.mp3");
+  value.db.updateJob("canonical", { recording_duration_seconds: 1078, recording_size_bytes: 45_100_000 });
+  value.db.updateJob("short-snapshot", { recording_duration_seconds: 81, recording_size_bytes: 3_300_000 });
+  value.db.updateJob("mid-snapshot", { recording_duration_seconds: 304, recording_size_bytes: 12_200_000 });
+  value.db.saveNotebookPage(notionPageRow("short-snapshot", "https://notion.test/short-snapshot"));
+
+  const deleted: string[] = [];
+  const duplicates = new DuplicateService(value.db, { deleteJob: async (jobId: string) => { deleted.push(jobId); } });
+  const actions: NonNullable<ConstructorParameters<typeof UiServer>[7]> = {
+    requestRetranscription: async (jobId) => value.db.enqueueRetranscription(jobId, "2026-09-30T12:05:00Z"),
+    cancelRetranscription: (jobId) => {
+      value.db.cancelRetranscription(jobId, "2026-09-30T12:06:00Z");
+      return value.db.latestJobAction(jobId)!;
+    },
+    dismissNotionWarning: () => undefined,
+    recreateNotionPage: async () => undefined,
+    proposeSilenceRange: async () => null,
+    createTrimmedRecording: async () => ({ jobId: "trimmed", title: "Trimmed", status: "pending" }),
+    streamJobAudio: async () => new Response(),
+    confirmDuplicateResolution: (jobId, candidateJobIds) => duplicates.confirmDuplicateResolution(jobId, candidateJobIds)
+  };
+
+  await withServer(value, request, async (origin) => {
+    const endpoint = `${origin}/sidecarr/api/jobs/canonical/actions/duplicate-resolution`;
+    const auth = { Authorization: "Bearer browser-token", "X-Sidecarr-Request": "1", Origin: origin, "Content-Type": "application/json" };
+    const body = JSON.stringify({ candidates: ["short-snapshot", "mid-snapshot"] });
+
+    // Unauthenticated and cross-origin requests are refused before any action.
+    assert.equal((await fetch(endpoint, { method: "POST" })).status, 403);
+    assert.equal((await fetch(endpoint, { method: "POST", headers: { ...auth, Origin: "https://evil.test" } })).status, 403);
+    assert.equal((await fetch(endpoint, { method: "POST", headers: { "X-Sidecarr-Request": "1", Origin: origin, "Content-Type": "application/json" } })).status, 401);
+
+    // Invalid confirmations are refused without touching Scriberr.
+    assert.equal((await fetch(endpoint, { method: "POST", headers: auth, body: JSON.stringify({ candidates: [] }) })).status, 422);
+    assert.equal((await fetch(endpoint, { method: "POST", headers: auth, body: JSON.stringify({ candidates: ["canonical"] }) })).status, 422);
+    assert.equal((await fetch(endpoint, { method: "POST", headers: auth, body: JSON.stringify({ candidates: ["unknown"] }) })).status, 422);
+    assert.deepEqual(deleted, []);
+
+    // A confirmed resolution returns the audit and deletes only the superseded candidates.
+    const confirmed = await fetch(endpoint, { method: "POST", headers: auth, body });
+    assert.equal(confirmed.status, 200);
+    const confirmedBody = await confirmed.json() as { resolution: { canonicalJobId: string; requestedAt: string; supersededJobIds: string[] } };
+    assert.equal(confirmedBody.resolution.canonicalJobId, "canonical");
+    assert.deepEqual(confirmedBody.resolution.supersededJobIds, ["short-snapshot", "mid-snapshot"]);
+    assert.deepEqual(deleted, ["short-snapshot", "mid-snapshot"]);
+
+    // The job detail exposes the preview records and the audit.
+    const detail = resolutionDetail(await (await fetch(`${origin}/sidecarr/api/jobs/canonical`, { headers: { Authorization: "Bearer browser-token" } })).json());
+    assert.equal(detail.recommendedJobId, "canonical");
+    assert.equal(detail.jobs.length, 3);
+    const short = detail.jobs.find((candidate) => candidate.id === "short-snapshot")!;
+    assert.equal(short.supersededAt, confirmedBody.resolution.requestedAt);
+    assert.equal(short.notionPage, "https://notion.test/short-snapshot");
+    const mid = detail.jobs.find((candidate) => candidate.id === "mid-snapshot")!;
+    assert.equal(mid.notionPage, null);
+    assert.equal(detail.jobs.find((candidate) => candidate.isCanonical)!.supersededAt, null);
+    assert.deepEqual(detail.resolutions.map((entry) => entry.candidateJobId), ["short-snapshot", "mid-snapshot"]);
+
+    // Re-running the confirmation is idempotent: no re-delete, no duplicate audit rows.
+    const again = await fetch(endpoint, { method: "POST", headers: auth, body });
+    assert.equal(again.status, 200);
+    assert.deepEqual(deleted, ["short-snapshot", "mid-snapshot"]);
+    const detailAfterRerun = resolutionDetail(await (await fetch(`${origin}/sidecarr/api/jobs/canonical`, { headers: { Authorization: "Bearer browser-token" } })).json());
+    assert.equal(detailAfterRerun.resolutions.length, 2);
+
+    // A non-duplicate job stays untouched.
+    value.db.discover("solo", "", "2026-09-30T12:03:00Z", "webhook", "Solo.mp3");
+    const solo = resolutionDetail(await (await fetch(`${origin}/sidecarr/api/jobs/solo`, { headers: { Authorization: "Bearer browser-token" } })).json());
+    assert.equal(solo.jobs.length, 1);
+    assert.deepEqual(solo.resolutions, []);
+    assert.equal(value.db.getJob("solo")!.superseded_at, null);
   }, actions);
 });
